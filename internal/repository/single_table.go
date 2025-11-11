@@ -18,6 +18,8 @@ type BatchWriteRepo interface {
 	BatchPutUsers(ctx context.Context, users []models.User) error
 	BatchPutUserEvents(ctx context.Context, events []models.UserEvent) error
 	BatchPutUserPreferences(ctx context.Context, prefs []models.UserPreference) error
+	BatchPutUserEventsWithOrg(ctx context.Context, events []models.UserEvent, userOrgMap map[string]string) error
+	BatchPutUserPreferencesWithOrg(ctx context.Context, prefs []models.UserPreference, userOrgMap map[string]string) error
 }
 
 // SingleTableRepo defines the interface for single table design operations
@@ -111,14 +113,19 @@ func (r *singleTableRepo) PutUser(ctx context.Context, user models.User) error {
 }
 
 // PutUserEvent stores a user event in the single table
-// Note: We need to fetch the user's organization first, or pass it in
-// For now, we'll use GSI1PK with USER# prefix for backward compatibility
 func (r *singleTableRepo) PutUserEvent(ctx context.Context, event models.UserEvent) error {
+	// First, we need to get the user's organization
+	// In a real app, you'd pass this in or cache it
+	user, _, err := r.GetUser(ctx, event.UserID)
+	if err != nil {
+		return fmt.Errorf("failed to get user organization: %w", err)
+	}
+
 	timestamp := event.Timestamp.Format("2006-01-02T15:04:05Z07:00")
 
 	item := singleTableItem{
-		PK:         fmt.Sprintf("USER#%s", event.UserID),
-		SK:         fmt.Sprintf("EVENT#%s", timestamp),
+		PK:         fmt.Sprintf("ORG#%s", user.OrganizationID),
+		SK:         fmt.Sprintf("USER#%s#EVENT#%s", event.UserID, timestamp),
 		EntityType: "EVENT",
 		GSI1PK:     fmt.Sprintf("USER#%s", event.UserID),
 		GSI1SK:     fmt.Sprintf("EVENT#%s", timestamp),
@@ -149,9 +156,16 @@ func (r *singleTableRepo) PutUserEvent(ctx context.Context, event models.UserEve
 
 // PutUserPreference stores a user preference in the single table
 func (r *singleTableRepo) PutUserPreference(ctx context.Context, pref models.UserPreference) error {
+	// First, we need to get the user's organization
+	// In a real app, you'd pass this in or cache it
+	user, _, err := r.GetUser(ctx, pref.UserID)
+	if err != nil {
+		return fmt.Errorf("failed to get user organization: %w", err)
+	}
+
 	item := singleTableItem{
-		PK:           fmt.Sprintf("USER#%s", pref.UserID),
-		SK:           fmt.Sprintf("PREF#%s", pref.PreferenceID),
+		PK:           fmt.Sprintf("ORG#%s", user.OrganizationID),
+		SK:           fmt.Sprintf("USER#%s#PREF#%s", pref.UserID, pref.PreferenceID),
 		EntityType:   "PREF",
 		PreferenceID: pref.PreferenceID,
 		UserID:       pref.UserID,
@@ -177,15 +191,13 @@ func (r *singleTableRepo) PutUserPreference(ctx context.Context, pref models.Use
 	return nil
 }
 
-// GetUser retrieves a user by ID and returns consumed RCU
-// Note: With organization-based PK, we need to scan with a filter or use GSI
-// For now, we'll use a query with begins_with on SK across all partitions (inefficient)
-// In production, you'd use a GSI with UserID as the key
+// GetUser retrieves a user by ID using GSI on UserID
 func (r *singleTableRepo) GetUser(ctx context.Context, userID string) (*models.User, float64, error) {
-	// Scan the table looking for the user (inefficient, but works for demo)
-	result, err := r.client.Scan(ctx, &dynamodb.ScanInput{
-		TableName:        aws.String(r.tableName),
-		FilterExpression: aws.String("UserID = :uid AND EntityType = :etype"),
+	result, err := r.client.Query(ctx, &dynamodb.QueryInput{
+		TableName:              aws.String(r.tableName),
+		IndexName:              aws.String("UserIDIndex"),
+		KeyConditionExpression: aws.String("UserID = :uid"),
+		FilterExpression:       aws.String("EntityType = :etype"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":uid":   &types.AttributeValueMemberS{Value: userID},
 			":etype": &types.AttributeValueMemberS{Value: "USER"},
@@ -353,13 +365,16 @@ func (r *singleTableRepo) GetUserPreferences(ctx context.Context, userID string)
 	return prefs, rcu, nil
 }
 
-// GetUserWithEventsAndPreferences retrieves a user with all events and preferences in a single query
+// GetUserWithEventsAndPreferences retrieves a user with all events and preferences
+// Uses UserID GSI to get all data for a user in ONE query
 func (r *singleTableRepo) GetUserWithEventsAndPreferences(ctx context.Context, userID string) (*models.UserAggregate, float64, error) {
+	// Query by UserID GSI to get user + all their events and preferences
 	result, err := r.client.Query(ctx, &dynamodb.QueryInput{
 		TableName:              aws.String(r.tableName),
-		KeyConditionExpression: aws.String("PK = :pk"),
+		IndexName:              aws.String("UserIDIndex"),
+		KeyConditionExpression: aws.String("UserID = :uid"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":pk": &types.AttributeValueMemberS{Value: fmt.Sprintf("USER#%s", userID)},
+			":uid": &types.AttributeValueMemberS{Value: userID},
 		},
 		ReturnConsumedCapacity: types.ReturnConsumedCapacityTotal,
 	})
@@ -518,13 +533,27 @@ func (r *singleTableRepo) BatchPutUserEvents(ctx context.Context, events []model
 		return nil
 	}
 
+	// Build a map of userID -> organizationID to avoid repeated lookups
+	orgMap := make(map[string]string)
+
 	writeRequests := make([]types.WriteRequest, 0, len(events))
 	for _, event := range events {
+		// Get organization ID (with caching)
+		orgID, exists := orgMap[event.UserID]
+		if !exists {
+			user, _, err := r.GetUser(ctx, event.UserID)
+			if err != nil {
+				return fmt.Errorf("failed to get user organization for %s: %w", event.UserID, err)
+			}
+			orgID = user.OrganizationID
+			orgMap[event.UserID] = orgID
+		}
+
 		timestamp := event.Timestamp.Format("2006-01-02T15:04:05Z07:00")
 
 		item := singleTableItem{
-			PK:         fmt.Sprintf("USER#%s", event.UserID),
-			SK:         fmt.Sprintf("EVENT#%s", timestamp),
+			PK:         fmt.Sprintf("ORG#%s", orgID),
+			SK:         fmt.Sprintf("USER#%s#EVENT#%s", event.UserID, timestamp),
 			EntityType: "EVENT",
 			GSI1PK:     fmt.Sprintf("USER#%s", event.UserID),
 			GSI1SK:     fmt.Sprintf("EVENT#%s", timestamp),
@@ -565,11 +594,124 @@ func (r *singleTableRepo) BatchPutUserPreferences(ctx context.Context, prefs []m
 		return nil
 	}
 
+	// Build a map of userID -> organizationID to avoid repeated lookups
+	orgMap := make(map[string]string)
+
 	writeRequests := make([]types.WriteRequest, 0, len(prefs))
 	for _, pref := range prefs {
+		// Get organization ID (with caching)
+		orgID, exists := orgMap[pref.UserID]
+		if !exists {
+			user, _, err := r.GetUser(ctx, pref.UserID)
+			if err != nil {
+				return fmt.Errorf("failed to get user organization for %s: %w", pref.UserID, err)
+			}
+			orgID = user.OrganizationID
+			orgMap[pref.UserID] = orgID
+		}
+
 		item := singleTableItem{
-			PK:           fmt.Sprintf("USER#%s", pref.UserID),
-			SK:           fmt.Sprintf("PREF#%s", pref.PreferenceID),
+			PK:           fmt.Sprintf("ORG#%s", orgID),
+			SK:           fmt.Sprintf("USER#%s#PREF#%s", pref.UserID, pref.PreferenceID),
+			EntityType:   "PREF",
+			PreferenceID: pref.PreferenceID,
+			UserID:       pref.UserID,
+			Category:     pref.Category,
+			Key:          pref.Key,
+			Value:        pref.Value,
+			UpdatedAt:    pref.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		}
+
+		av, err := attributevalue.MarshalMap(item)
+		if err != nil {
+			return fmt.Errorf("failed to marshal preference %s: %w", pref.PreferenceID, err)
+		}
+
+		writeRequests = append(writeRequests, types.WriteRequest{
+			PutRequest: &types.PutRequest{Item: av},
+		})
+	}
+
+	_, err := r.client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
+		RequestItems: map[string][]types.WriteRequest{
+			r.tableName: writeRequests,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to batch write preferences: %w", err)
+	}
+
+	return nil
+}
+
+// BatchPutUserEventsWithOrg writes multiple events with pre-fetched organization map
+func (r *singleTableRepo) BatchPutUserEventsWithOrg(ctx context.Context, events []models.UserEvent, userOrgMap map[string]string) error {
+	if len(events) == 0 {
+		return nil
+	}
+
+	writeRequests := make([]types.WriteRequest, 0, len(events))
+	for _, event := range events {
+		orgID, exists := userOrgMap[event.UserID]
+		if !exists {
+			return fmt.Errorf("organization not found for user %s", event.UserID)
+		}
+
+		timestamp := event.Timestamp.Format("2006-01-02T15:04:05Z07:00")
+
+		item := singleTableItem{
+			PK:         fmt.Sprintf("ORG#%s", orgID),
+			SK:         fmt.Sprintf("USER#%s#EVENT#%s", event.UserID, timestamp),
+			EntityType: "EVENT",
+			GSI1PK:     fmt.Sprintf("USER#%s", event.UserID),
+			GSI1SK:     fmt.Sprintf("EVENT#%s", timestamp),
+			GSI2PK:     fmt.Sprintf("USER#%s#TYPE#%s", event.UserID, event.EventType),
+			GSI2SK:     fmt.Sprintf("EVENT#%s", timestamp),
+			EventID:    event.EventID,
+			UserID:     event.UserID,
+			EventType:  event.EventType,
+			Metadata:   event.Metadata,
+			Timestamp:  timestamp,
+		}
+
+		av, err := attributevalue.MarshalMap(item)
+		if err != nil {
+			return fmt.Errorf("failed to marshal event %s: %w", event.EventID, err)
+		}
+
+		writeRequests = append(writeRequests, types.WriteRequest{
+			PutRequest: &types.PutRequest{Item: av},
+		})
+	}
+
+	_, err := r.client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
+		RequestItems: map[string][]types.WriteRequest{
+			r.tableName: writeRequests,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to batch write events: %w", err)
+	}
+
+	return nil
+}
+
+// BatchPutUserPreferencesWithOrg writes multiple preferences with pre-fetched organization map
+func (r *singleTableRepo) BatchPutUserPreferencesWithOrg(ctx context.Context, prefs []models.UserPreference, userOrgMap map[string]string) error {
+	if len(prefs) == 0 {
+		return nil
+	}
+
+	writeRequests := make([]types.WriteRequest, 0, len(prefs))
+	for _, pref := range prefs {
+		orgID, exists := userOrgMap[pref.UserID]
+		if !exists {
+			return fmt.Errorf("organization not found for user %s", pref.UserID)
+		}
+
+		item := singleTableItem{
+			PK:           fmt.Sprintf("ORG#%s", orgID),
+			SK:           fmt.Sprintf("USER#%s#PREF#%s", pref.UserID, pref.PreferenceID),
 			EntityType:   "PREF",
 			PreferenceID: pref.PreferenceID,
 			UserID:       pref.UserID,

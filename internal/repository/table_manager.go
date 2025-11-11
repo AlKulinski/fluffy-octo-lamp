@@ -51,6 +51,10 @@ func (tm *tableManager) CreateSingleTable(ctx context.Context) error {
 				AttributeType: types.ScalarAttributeTypeS,
 			},
 			{
+				AttributeName: aws.String("UserID"),
+				AttributeType: types.ScalarAttributeTypeS,
+			},
+			{
 				AttributeName: aws.String("GSI1PK"),
 				AttributeType: types.ScalarAttributeTypeS,
 			},
@@ -78,6 +82,22 @@ func (tm *tableManager) CreateSingleTable(ctx context.Context) error {
 			},
 		},
 		GlobalSecondaryIndexes: []types.GlobalSecondaryIndex{
+			{
+				IndexName: aws.String("UserIDIndex"),
+				KeySchema: []types.KeySchemaElement{
+					{
+						AttributeName: aws.String("UserID"),
+						KeyType:       types.KeyTypeHash,
+					},
+				},
+				Projection: &types.Projection{
+					ProjectionType: types.ProjectionTypeAll,
+				},
+				ProvisionedThroughput: &types.ProvisionedThroughput{
+					ReadCapacityUnits:  aws.Int64(5),
+					WriteCapacityUnits: aws.Int64(5),
+				},
+			},
 			{
 				IndexName: aws.String("UserEventsIndex"),
 				KeySchema: []types.KeySchemaElement{
@@ -237,6 +257,10 @@ func (tm *tableManager) createUserEventsTable(ctx context.Context) error {
 				AttributeType: types.ScalarAttributeTypeS,
 			},
 			{
+				AttributeName: aws.String("OrganizationID"),
+				AttributeType: types.ScalarAttributeTypeS,
+			},
+			{
 				AttributeName: aws.String("Timestamp"),
 				AttributeType: types.ScalarAttributeTypeS,
 			},
@@ -257,6 +281,26 @@ func (tm *tableManager) createUserEventsTable(ctx context.Context) error {
 				KeySchema: []types.KeySchemaElement{
 					{
 						AttributeName: aws.String("UserID"),
+						KeyType:       types.KeyTypeHash,
+					},
+					{
+						AttributeName: aws.String("Timestamp"),
+						KeyType:       types.KeyTypeRange,
+					},
+				},
+				Projection: &types.Projection{
+					ProjectionType: types.ProjectionTypeAll,
+				},
+				ProvisionedThroughput: &types.ProvisionedThroughput{
+					ReadCapacityUnits:  aws.Int64(5),
+					WriteCapacityUnits: aws.Int64(5),
+				},
+			},
+			{
+				IndexName: aws.String("OrganizationIDIndex"),
+				KeySchema: []types.KeySchemaElement{
+					{
+						AttributeName: aws.String("OrganizationID"),
 						KeyType:       types.KeyTypeHash,
 					},
 					{
@@ -330,6 +374,10 @@ func (tm *tableManager) createUserPreferencesTable(ctx context.Context) error {
 				AttributeType: types.ScalarAttributeTypeS,
 			},
 			{
+				AttributeName: aws.String("OrganizationID"),
+				AttributeType: types.ScalarAttributeTypeS,
+			},
+			{
 				AttributeName: aws.String("Category"),
 				AttributeType: types.ScalarAttributeTypeS,
 			},
@@ -351,6 +399,22 @@ func (tm *tableManager) createUserPreferencesTable(ctx context.Context) error {
 					{
 						AttributeName: aws.String("Category"),
 						KeyType:       types.KeyTypeRange,
+					},
+				},
+				Projection: &types.Projection{
+					ProjectionType: types.ProjectionTypeAll,
+				},
+				ProvisionedThroughput: &types.ProvisionedThroughput{
+					ReadCapacityUnits:  aws.Int64(5),
+					WriteCapacityUnits: aws.Int64(5),
+				},
+			},
+			{
+				IndexName: aws.String("OrganizationIDIndex"),
+				KeySchema: []types.KeySchemaElement{
+					{
+						AttributeName: aws.String("OrganizationID"),
+						KeyType:       types.KeyTypeHash,
 					},
 				},
 				Projection: &types.Projection{

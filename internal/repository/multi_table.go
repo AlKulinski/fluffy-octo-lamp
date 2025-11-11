@@ -289,39 +289,35 @@ func (r *multiTableRepo) GetUsersByOrganization(ctx context.Context, organizatio
 		users = append(users, user)
 	}
 
-	// Step 2: For each user, fetch their events
-	for _, user := range users {
-		eventsResult, err := r.client.Query(ctx, &dynamodb.QueryInput{
-			TableName:              aws.String(r.userEventsTableName),
-			IndexName:              aws.String("UserIDIndex"),
-			KeyConditionExpression: aws.String("UserID = :userId"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{
-				":userId": &types.AttributeValueMemberS{Value: user.UserID},
-			},
-			ReturnConsumedCapacity: types.ReturnConsumedCapacityTotal,
-		})
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to query events for user %s: %w", user.UserID, err)
-		}
-		totalRCU += getConsumedRCU(eventsResult.ConsumedCapacity)
+	// Step 2: Query all events for the organization (using OrganizationID GSI)
+	eventsResult, err := r.client.Query(ctx, &dynamodb.QueryInput{
+		TableName:              aws.String(r.userEventsTableName),
+		IndexName:              aws.String("OrganizationIDIndex"),
+		KeyConditionExpression: aws.String("OrganizationID = :orgId"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":orgId": &types.AttributeValueMemberS{Value: organizationID},
+		},
+		ReturnConsumedCapacity: types.ReturnConsumedCapacityTotal,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to query events for organization: %w", err)
 	}
+	totalRCU += getConsumedRCU(eventsResult.ConsumedCapacity)
 
-	// Step 3: For each user, fetch their preferences
-	for _, user := range users {
-		prefsResult, err := r.client.Query(ctx, &dynamodb.QueryInput{
-			TableName:              aws.String(r.userPrefsTableName),
-			IndexName:              aws.String("UserIDIndex"),
-			KeyConditionExpression: aws.String("UserID = :userId"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{
-				":userId": &types.AttributeValueMemberS{Value: user.UserID},
-			},
-			ReturnConsumedCapacity: types.ReturnConsumedCapacityTotal,
-		})
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to query preferences for user %s: %w", user.UserID, err)
-		}
-		totalRCU += getConsumedRCU(prefsResult.ConsumedCapacity)
+	// Step 3: Query all preferences for the organization (using OrganizationID GSI)
+	prefsResult, err := r.client.Query(ctx, &dynamodb.QueryInput{
+		TableName:              aws.String(r.userPrefsTableName),
+		IndexName:              aws.String("OrganizationIDIndex"),
+		KeyConditionExpression: aws.String("OrganizationID = :orgId"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":orgId": &types.AttributeValueMemberS{Value: organizationID},
+		},
+		ReturnConsumedCapacity: types.ReturnConsumedCapacityTotal,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to query preferences for organization: %w", err)
 	}
+	totalRCU += getConsumedRCU(prefsResult.ConsumedCapacity)
 
 	return users, totalRCU, nil
 }
@@ -424,4 +420,14 @@ func (r *multiTableRepo) BatchPutUserPreferences(ctx context.Context, prefs []mo
 	}
 
 	return nil
+}
+
+// BatchPutUserEventsWithOrg - multi-table doesn't need org map, just calls regular batch
+func (r *multiTableRepo) BatchPutUserEventsWithOrg(ctx context.Context, events []models.UserEvent, userOrgMap map[string]string) error {
+	return r.BatchPutUserEvents(ctx, events)
+}
+
+// BatchPutUserPreferencesWithOrg - multi-table doesn't need org map, just calls regular batch
+func (r *multiTableRepo) BatchPutUserPreferencesWithOrg(ctx context.Context, prefs []models.UserPreference, userOrgMap map[string]string) error {
+	return r.BatchPutUserPreferences(ctx, prefs)
 }

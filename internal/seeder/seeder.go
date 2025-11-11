@@ -40,20 +40,26 @@ func (s *dataSeeder) SeedSingleTable(ctx context.Context, repo repository.Single
 	events := s.generateUserEvents(users)
 	prefs := s.generateUserPreferences(users)
 
+	// Build userID -> organizationID map for efficient lookups
+	userOrgMap := make(map[string]string)
+	for _, user := range users {
+		userOrgMap[user.UserID] = user.OrganizationID
+	}
+
 	// Use batch write if available
 	if batchRepo, ok := repo.(repository.BatchWriteRepo); ok {
-		// Batch write users
+		// Batch write users first
 		if err := s.batchWriteUsers(ctx, batchRepo, users); err != nil {
 			return fmt.Errorf("failed to batch write users: %w", err)
 		}
 
-		// Batch write events
-		if err := s.batchWriteEvents(ctx, batchRepo, events); err != nil {
+		// Batch write events with org map
+		if err := s.batchWriteEventsWithOrg(ctx, batchRepo, events, userOrgMap); err != nil {
 			return fmt.Errorf("failed to batch write events: %w", err)
 		}
 
-		// Batch write preferences
-		if err := s.batchWritePreferences(ctx, batchRepo, prefs); err != nil {
+		// Batch write preferences with org map
+		if err := s.batchWritePreferencesWithOrg(ctx, batchRepo, prefs, userOrgMap); err != nil {
 			return fmt.Errorf("failed to batch write preferences: %w", err)
 		}
 	} else {
@@ -213,11 +219,12 @@ func (s *dataSeeder) generateUserEvents(users []models.User) []models.UserEvent 
 			timestamp := baseTime.Add(time.Duration(eventIdx) * time.Minute)
 
 			events[eventIdx] = models.UserEvent{
-				EventID:   eventID,
-				UserID:    user.UserID,
-				EventType: eventType,
-				Metadata:  metadata,
-				Timestamp: timestamp,
+				EventID:        eventID,
+				UserID:         user.UserID,
+				OrganizationID: user.OrganizationID,
+				EventType:      eventType,
+				Metadata:       metadata,
+				Timestamp:      timestamp,
 			}
 			eventIdx++
 		}
@@ -259,12 +266,13 @@ func (s *dataSeeder) generateUserPreferences(users []models.User) []models.UserP
 			updatedAt := baseTime.Add(time.Duration(prefIdx) * time.Minute)
 
 			prefs[prefIdx] = models.UserPreference{
-				PreferenceID: prefID,
-				UserID:       user.UserID,
-				Category:     category,
-				Key:          key,
-				Value:        value,
-				UpdatedAt:    updatedAt,
+				PreferenceID:   prefID,
+				UserID:         user.UserID,
+				OrganizationID: user.OrganizationID,
+				Category:       category,
+				Key:            key,
+				Value:          value,
+				UpdatedAt:      updatedAt,
 			}
 			prefIdx++
 		}
@@ -338,6 +346,40 @@ func (s *dataSeeder) batchWritePreferences(ctx context.Context, repo repository.
 		batch := prefs[i:end]
 
 		if err := repo.BatchPutUserPreferences(ctx, batch); err != nil {
+			return fmt.Errorf("failed to batch write preferences at index %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// batchWriteEventsWithOrg writes events in batches with organization map
+func (s *dataSeeder) batchWriteEventsWithOrg(ctx context.Context, repo repository.BatchWriteRepo, events []models.UserEvent, userOrgMap map[string]string) error {
+	batchSize := 25
+	for i := 0; i < len(events); i += batchSize {
+		end := i + batchSize
+		if end > len(events) {
+			end = len(events)
+		}
+		batch := events[i:end]
+
+		if err := repo.BatchPutUserEventsWithOrg(ctx, batch, userOrgMap); err != nil {
+			return fmt.Errorf("failed to batch write events at index %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// batchWritePreferencesWithOrg writes preferences in batches with organization map
+func (s *dataSeeder) batchWritePreferencesWithOrg(ctx context.Context, repo repository.BatchWriteRepo, prefs []models.UserPreference, userOrgMap map[string]string) error {
+	batchSize := 25
+	for i := 0; i < len(prefs); i += batchSize {
+		end := i + batchSize
+		if end > len(prefs) {
+			end = len(prefs)
+		}
+		batch := prefs[i:end]
+
+		if err := repo.BatchPutUserPreferencesWithOrg(ctx, batch, userOrgMap); err != nil {
 			return fmt.Errorf("failed to batch write preferences at index %d: %w", i, err)
 		}
 	}
