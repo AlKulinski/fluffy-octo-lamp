@@ -1,0 +1,39 @@
+version: '3.8'
+
+services:
+  # DynamoDB Local (original)
+  dynamodb-local:
+    image: amazon/dynamodb-local:latest
+    container_name: dynamodb-local
+    ports:
+      - "8000:8000"
+    command: "-jar DynamoDBLocal.jar -sharedDb -inMemory"
+    # Uncomment the following lines to enable data persistence:
+    # volumes:
+    #   - dynamodb-data:/home/dynamodblocal/data
+    # command: "-jar DynamoDBLocal.jar -sharedDb -dbPath /home/dynamodblocal/data"
+    networks:
+      - dynamodb-network
+
+  # LocalStack (more complete AWS emulator)
+  localstack:
+    image: localstack/localstack:latest
+    container_name: localstack
+    ports:
+      - "4566:4566"  # LocalStack gateway
+    environment:
+      - SERVICES=dynamodb
+      - DEBUG=1
+      - DOCKER_HOST=unix:///var/run/docker.sock
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    networks:
+      - dynamodb-network
+
+# Uncomment to enable data persistence:
+# volumes:
+#   dynamodb-data:
+
+networks:
+  dynamodb-network:
+    driver: bridge
